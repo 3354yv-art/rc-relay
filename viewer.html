@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>שליטה מרחוק</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:Arial,Helvetica,sans-serif;background:#eef2f8;color:#1b2b4b}
+#home{max-width:460px;margin:40px auto;padding:24px;background:#fff;border-radius:16px;box-shadow:0 4px 18px rgba(0,0,0,.1)}
+h1{margin:0 0 8px;font-size:26px;text-align:center}
+p.s{margin:6px 0 16px;text-align:center;color:#556}
+input[type=text],input[type=tel]{width:100%;padding:14px;font-size:22px;text-align:center;border:2px solid #b9c4da;border-radius:10px;letter-spacing:3px}
+button{font-size:17px;padding:11px 18px;border:0;border-radius:10px;background:#1f4fd8;color:#fff;cursor:pointer}
+button.g{background:#e3e8f3;color:#1b2b4b}
+button.r{background:#c93b3b}
+#go{width:100%;margin-top:12px;font-size:20px}
+#msg{margin-top:12px;text-align:center;min-height:24px;color:#b00020}
+h3{margin:22px 0 8px;font-size:17px}
+.dev{display:flex;gap:8px;align-items:center;padding:8px 0;border-top:1px solid #e3e8f3}
+.dev b{flex:1}
+#nm{margin-top:14px;font-size:15px;padding:8px;letter-spacing:0;border-width:1px}
+#sess{display:none;position:fixed;inset:0;background:#111;flex-direction:column}
+#bar{display:flex;flex-wrap:wrap;gap:6px;padding:6px;background:#222;align-items:center}
+#bar button{padding:7px 12px;font-size:15px}
+#bar select{padding:6px;font-size:15px}
+#bar input{padding:6px;font-size:15px;width:140px;letter-spacing:0;text-align:right;border-width:1px}
+#st{color:#9fb4e8;font-size:14px;margin-inline-start:auto}
+#wrap{flex:1;display:flex;align-items:center;justify-content:center;overflow:hidden;min-height:0}
+canvas{max-width:100%;max-height:100%;background:#000;touch-action:none;outline:none}
+</style>
+</head>
+<body>
+<div id="home">
+  <h1>שליטה במחשב מרחוק</h1>
+  <p class="s">הקש את הקוד בן 8 הספרות שמופיע על המסך במחשב השני.</p>
+  <input id="code" type="tel" inputmode="numeric" maxlength="9" placeholder="00000000" autocomplete="off">
+  <button id="go">התחבר</button>
+  <div id="msg"></div>
+  <div id="saved"></div>
+  <input id="nm" type="text" placeholder="השם שלי (יוצג אצל הנשלט)">
+</div>
+
+<div id="sess">
+  <div id="bar">
+    <button class="r" id="bye">ניתוק</button>
+    <button class="g" id="full">מסך מלא</button>
+    <button class="g" id="hblk">הסתר אצלי</button>
+    <select id="q"><option value="low">איכות נמוכה</option><option value="mid" selected>איכות בינונית</option><option value="high">איכות גבוהה</option></select>
+    <button class="g" data-vk="27">Esc</button>
+    <button class="g" data-vk="9">Tab</button>
+    <button class="g" data-vk="91">Win</button>
+    <button class="g" data-vk="13">Enter</button>
+    <input id="txt" type="text" placeholder="הקלד טקסט לשליחה">
+    <button class="g" id="sendtxt">שלח</button>
+    <span id="st"></span>
+  </div>
+  <div id="wrap"><canvas id="cv" tabindex="0"></canvas></div>
+</div>
+
+<script>
+(function(){
+var BASE = location.pathname.replace(/index\.html$/,'').replace(/\/$/,'');
+var enc = new TextEncoder(), dec = new TextDecoder();
+function $(i){return document.getElementById(i);}
+function hex(b){return Array.from(new Uint8Array(b)).map(function(x){return ('0'+x.toString(16)).slice(-2);}).join('');}
+function b64e(u8){var s='',i,n=u8.length;for(i=0;i<n;i+=8192)s+=String.fromCharCode.apply(null,u8.subarray(i,i+8192));return btoa(s);}
+function b64d(s){var b=atob(s),u=new Uint8Array(b.length),i;for(i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u;}
+async function sha(s){return crypto.subtle.digest('SHA-256',enc.encode(s));}
+async function roomId(code){return hex(await sha('rcid2:'+code)).slice(0,20);}
+async function keyFromCode(code){
+  var base=await crypto.subtle.importKey('raw',enc.encode(code),'PBKDF2',false,['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2',salt:enc.encode('rc2'),iterations:60000,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+}
+async function keyFromKey(k){return crypto.subtle.importKey('raw',await sha('rckey:'+k),'AES-GCM',false,['encrypt','decrypt']);}
+async function seal(key,t,payload){
+  var p=payload||new Uint8Array(0),pt=new Uint8Array(1+p.length);pt[0]=t.charCodeAt(0);pt.set(p,1);
+  var nonce=crypto.getRandomValues(new Uint8Array(12));
+  var ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv:nonce},key,pt));
+  var out=new Uint8Array(12+ct.length);out.set(nonce,0);out.set(ct,12);return out;
+}
+async function openMsg(key,data){
+  try{
+    if(data.length<13)return null;
+    var pt=new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:data.subarray(0,12)},key,data.subarray(12)));
+    if(!pt.length)return null;
+    return {t:String.fromCharCode(pt[0]),p:pt.subarray(1)};
+  }catch(e){return null;}
+}
+
+/* ---- חיבור לשרת בבקשות HTTP רגילות ---- */
+function Conn(kind,params){
+  this.kind=kind;this.params=params;this.closed=false;this.cid='';this.out=[];this.sending=false;
+  this.onmsg=null;this.onclose=null;
+}
+Conn.prototype.open=async function(){
+  var qs=new URLSearchParams(Object.assign({k:this.kind},this.params));
+  var r=await fetch(BASE+'/p/open?'+qs.toString(),{method:'POST'});
+  var t=(await r.text()).trim();
+  if(!r.ok||t.length!==32)throw new Error('open');
+  this.cid=t;this.rx();
+};
+Conn.prototype.rx=async function(){
+  var fails=0;
+  while(!this.closed){
+    try{
+      var r=await fetch(BASE+'/p/g?c='+this.cid,{cache:'no-store'});
+      if(!r.ok)throw new Error('http '+r.status);
+      var s=(await r.text()).trim();fails=0;
+      if(!s)continue;
+      var b=b64d(s),i=0;
+      while(i+5<=b.length){
+        var op=b[i],n=((b[i+1]<<24)|(b[i+2]<<16)|(b[i+3]<<8)|b[i+4])>>>0;
+        if(i+5+n>b.length)break;
+        var d=b.slice(i+5,i+5+n);i+=5+n;
+        if(op===8){this.finish();return;}
+        if((op===1||op===2)&&this.onmsg)this.onmsg(op,d);
+      }
+    }catch(e){
+      if(this.closed)return;
+      if(++fails>3){this.finish();return;}
+      await new Promise(function(f){setTimeout(f,1000);});
+    }
+  }
+};
+Conn.prototype.finish=function(){if(this.closed)return;this.closed=true;if(this.onclose)this.onclose();};
+Conn.prototype.send=function(op,d){
+  if(this.closed)return;
+  this.out.push([op,d]);this.flush();
+};
+Conn.prototype.flush=async function(){
+  if(this.sending)return;this.sending=true;
+  try{
+    while(this.out.length&&!this.closed){
+      var items=this.out.splice(0,this.out.length),len=0,i;
+      for(i=0;i<items.length;i++)len+=5+items[i][1].length;
+      var buf=new Uint8Array(len),o=0;
+      for(i=0;i<items.length;i++){
+        var d=items[i][1];buf[o]=items[i][0];
+        buf[o+1]=d.length>>>24;buf[o+2]=(d.length>>>16)&255;buf[o+3]=(d.length>>>8)&255;buf[o+4]=d.length&255;
+        buf.set(d,o+5);o+=5+d.length;
+      }
+      var ok=false,t;
+      for(t=0;t<3&&!ok;t++){
+        try{var r=await fetch(BASE+'/p/t?c='+this.cid,{method:'POST',body:b64e(buf),headers:{'Content-Type':'text/plain'}});ok=r.ok;}catch(e){}
+        if(!ok)await new Promise(function(f){setTimeout(f,500);});
+      }
+      if(!ok){this.finish();break;}
+    }
+  }finally{this.sending=false;}
+};
+Conn.prototype.close=function(){
+  if(this.closed)return;
+  var c=this.cid;this.finish();
+  try{fetch(BASE+'/p/close?c='+c,{method:'POST',keepalive:true});}catch(e){}
+};
+
+/* ---- מחשבים שמורים ---- */
+function loadSaved(){try{var v=JSON.parse(localStorage.getItem('rc_saved')||'[]');return Array.isArray(v)?v:[];}catch(e){return [];}}
+function storeSaved(l){try{localStorage.setItem('rc_saved',JSON.stringify(l));}catch(e){}}
+function renderSaved(){
+  var box=$('saved'),l=loadSaved();box.innerHTML='';
+  if(!l.length)return;
+  var h=document.createElement('h3');h.textContent='מחשבים שמורים (התחברות בלחיצה, בלי קוד ובלי אישור):';box.appendChild(h);
+  l.forEach(function(d,idx){
+    var row=document.createElement('div');row.className='dev';
+    var nm=document.createElement('b');nm.textContent=d.name||'מחשב';
+    var c=document.createElement('button');c.textContent='התחבר';c.onclick=function(){connectDev(d);};
+    var x=document.createElement('button');x.className='g';x.textContent='מחק';
+    x.onclick=function(){var a=loadSaved();a.splice(idx,1);storeSaved(a);renderSaved();};
+    row.appendChild(nm);row.appendChild(c);row.appendChild(x);box.appendChild(row);
+  });
+}
+
+/* ---- מצב חיבור ---- */
+var conn=null,key=null,connected=false,hostW=0,hostH=0,blk=false;
+var cv=$('cv'),ctx=cv.getContext('2d');
+function setMsg(t,ok){$('msg').textContent=t||'';$('msg').style.color=ok?'#1b2b4b':'#b00020';}
+function myName(){var n=$('nm').value.trim()||'דפדפן';try{localStorage.setItem('rc_name',n);}catch(e){}return n;}
+function showSess(on){$('sess').style.display=on?'flex':'none';$('home').style.display=on?'none':'block';}
+function endSess(msg){
+  connected=false;
+  if(conn){var c=conn;conn=null;try{c.close();}catch(e){}}
+  key=null;blk=false;$('hblk').textContent='הסתר אצלי';
+  showSess(false);setMsg(msg||'',false);renderSaved();
+}
+
+async function startConn(room,k,preText,label){
+  setMsg('מתחבר...',true);
+  endSessQuiet();
+  key=k;
+  var c=new Conn('view',{id:room});
+  conn=c;
+  var chain=Promise.resolve();
+  c.onmsg=function(op,d){chain=chain.then(function(){return onMessage(c,op,d);}).catch(function(){});};
+  c.onclose=function(){if(conn===c){endSess(connected?'החיבור נותק':'לא ניתן להתחבר. בדוק שהמחשב השני דלוק, מחובר לאינטרנט, ושהקוד נכון.');}};
+  try{await c.open();}catch(e){endSess('אין חיבור לשרת. נסה שוב בעוד רגע.');return;}
+  if(preText)c.send(1,enc.encode(preText));
+  c.send(2,await seal(k,'H',enc.encode(myName())));
+  setMsg('ממתין לאישור במחשב השני...',true);
+}
+function endSessQuiet(){if(conn){var c=conn;conn=null;try{c.close();}catch(e){}}connected=false;}
+
+async function connectCode(){
+  var code=$('code').value.replace(/\D/g,'');
+  if(code.length!==8){setMsg('הקוד צריך להיות בן 8 ספרות',false);return;}
+  setMsg('מתחבר...',true);
+  try{await startConn(await roomId(code),await keyFromCode(code),null);}catch(e){setMsg('שגיאה בחיבור',false);}
+}
+async function connectDev(d){
+  try{await startConn(d.room,await keyFromKey(d.key),'T:'+d.id);}catch(e){setMsg('שגיאה בחיבור',false);}
+}
+
+async function onMessage(c,op,d){
+  if(c!==conn||op!==2||!key)return;
+  var m=await openMsg(key,d);
+  if(!m)return;
+  if(m.t==='K'){connected=true;showSess(true);$('st').textContent='מחובר';sendInput({k:'q',q:$('q').value});cv.focus();}
+  else if(m.t==='N'){endSess('המחשב השני סירב או שהוא עסוק כרגע.');}
+  else if(m.t==='T'){
+    try{
+      var o=JSON.parse(dec.decode(m.p));
+      if(o&&o.room&&o.id&&o.key){
+        var l=loadSaved().filter(function(x){return x.id!==o.id;});
+        l.push({name:o.name||'מחשב',room:o.room,id:o.id,key:o.key});storeSaved(l);
+      }
+    }catch(e){}
+  }
+  else if(m.t==='S'){
+    try{var o2=JSON.parse(dec.decode(m.p));hostW=o2.w;hostH=o2.h;if(cv.width!==hostW||cv.height!==hostH){cv.width=hostW;cv.height=hostH;}}catch(e){}
+  }
+  else if(m.t==='F'){
+    try{
+      var bmp=await createImageBitmap(new Blob([m.p],{type:'image/jpeg'}));
+      if(cv.width!==bmp.width||cv.height!==bmp.height){cv.width=bmp.width;cv.height=bmp.height;}
+      ctx.drawImage(bmp,0,0);if(bmp.close)bmp.close();
+    }catch(e){}
+  }
+  else if(m.t==='X'){endSess('החיבור נסגר על ידי המחשב השני.');}
+}
+
+async function sendInput(o){
+  if(!conn||!key||!connected)return;
+  try{conn.send(2,await seal(key,'I',enc.encode(JSON.stringify(o))));}catch(e){}
+}
+
+/* ---- עכבר ומקלדת ---- */
+function pos(e){var r=cv.getBoundingClientRect();return {x:Math.min(1,Math.max(0,(e.clientX-r.left)/r.width)),y:Math.min(1,Math.max(0,(e.clientY-r.top)/r.height))};}
+var lastMove=0;
+cv.addEventListener('pointermove',function(e){var n=Date.now();if(n-lastMove<30)return;lastMove=n;var p=pos(e);sendInput({k:'mm',x:p.x,y:p.y});});
+cv.addEventListener('pointerdown',function(e){e.preventDefault();cv.focus();try{cv.setPointerCapture(e.pointerId);}catch(x){}var p=pos(e);sendInput({k:'md',x:p.x,y:p.y,b:e.button});});
+cv.addEventListener('pointerup',function(e){e.preventDefault();var p=pos(e);sendInput({k:'mu',x:p.x,y:p.y,b:e.button});});
+cv.addEventListener('contextmenu',function(e){e.preventDefault();});
+cv.addEventListener('wheel',function(e){e.preventDefault();var p=pos(e);var d=e.deltaY;if(e.deltaMode===1)d*=40;sendInput({k:'wh',x:p.x,y:p.y,d:d});},{passive:false});
+cv.addEventListener('keydown',function(e){
+  e.preventDefault();
+  if(e.key&&e.key.length===1&&!e.ctrlKey&&!e.altKey&&!e.metaKey){sendInput({k:'ch',ch:e.key});return;}
+  sendInput({k:'kd',vk:e.keyCode});
+});
+cv.addEventListener('keyup',function(e){
+  e.preventDefault();
+  if(e.key&&e.key.length===1&&!e.ctrlKey&&!e.altKey&&!e.metaKey)return;
+  sendInput({k:'ku',vk:e.keyCode});
+});
+window.addEventListener('blur',function(){sendInput({k:'ra'});});
+
+/* ---- כפתורים ---- */
+$('go').onclick=connectCode;
+$('code').addEventListener('keydown',function(e){if(e.key==='Enter')connectCode();});
+$('bye').onclick=async function(){try{if(conn&&key&&connected)conn.send(2,await seal(key,'X',null));}catch(e){}setTimeout(function(){endSess('');},150);};
+$('full').onclick=function(){var el=document.documentElement;if(document.fullscreenElement)document.exitFullscreen();else if(el.requestFullscreen)el.requestFullscreen();};
+$('hblk').onclick=function(){blk=!blk;sendInput({k:'blk',d:blk?1:0});$('hblk').textContent=blk?'בטל הסתרה':'הסתר אצלי';};
+$('q').onchange=function(){sendInput({k:'q',q:$('q').value});};
+document.querySelectorAll('[data-vk]').forEach(function(b){b.onclick=function(){var vk=parseInt(b.getAttribute('data-vk'),10);sendInput({k:'kd',vk:vk});setTimeout(function(){sendInput({k:'ku',vk:vk});},60);cv.focus();};});
+function sendText(){var t=$('txt').value;if(!t)return;sendInput({k:'txt',txt:t});$('txt').value='';}
+$('sendtxt').onclick=sendText;
+$('txt').addEventListener('keydown',function(e){if(e.key==='Enter')sendText();});
+
+try{$('nm').value=localStorage.getItem('rc_name')||'';}catch(e){}
+renderSaved();
+})();
+</script>
+</body>
+</html>
