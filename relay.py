@@ -3,7 +3,7 @@
 import asyncio, base64, hashlib, os, re, secrets, struct, sys, time
 from urllib.parse import urlsplit, parse_qsl
 
-PORT = int(os.environ.get("RC_PORT", "8765"))
+PORT = int(os.environ.get("RC_PORT", "18765"))
 HERE = os.path.dirname(os.path.abspath(__file__))
 hosts = {}      # id -> (hash של הטוקן, חיבור)
 sessions = {}   # sid -> {viewer, hs, evt}
