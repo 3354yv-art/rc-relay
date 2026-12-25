@@ -8,6 +8,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 hosts = {}      # id -> (hash של הטוקן, חיבור)
 sessions = {}   # sid -> {viewer, hs, evt}
 conns = {}      # cid -> חיבור
+act = {}        # id -> כמה שיחות שליטה פעילות
+IDLE_MAX = int(os.environ.get("RC_IDLE", "180"))  # שניות בלי שליטה -> ניתוק
 
 
 def log(*a):
@@ -64,6 +66,8 @@ async def run_host(c, q):
             return
         old[1].shut()
     hosts[id_] = (th, c)
+    c.hid = id_
+    c.idle_since = time.time()
     log("host online", id_[:4])
     await c.done.wait()
     cur = hosts.get(id_)
@@ -90,6 +94,7 @@ async def run_view(c, q):
         c.shut()
         return
     hs = s["hs"]
+    act[id_] = act.get(id_, 0) + 1
     log("session start", id_[:4])
     t1 = asyncio.ensure_future(pipe(c, hs))
     t2 = asyncio.ensure_future(pipe(hs, c))
@@ -101,6 +106,10 @@ async def run_view(c, q):
     t1.cancel()
     t2.cancel()
     sessions.pop(sid, None)
+    act[id_] = max(0, act.get(id_, 1) - 1)
+    h2 = hosts.get(id_)
+    if h2:
+        h2[1].idle_since = time.time()
     log("session end", id_[:4])
 
 
@@ -268,6 +277,12 @@ async def reaper():
     while True:
         await asyncio.sleep(15)
         now = time.time()
+        for id_, (th, hc) in list(hosts.items()):
+            if hc.closed or act.get(id_, 0) > 0:
+                continue
+            if now - getattr(hc, "idle_since", now) > IDLE_MAX:
+                log("host idle, disconnect", id_[:4])
+                hc.shut()
         for cid, c in list(conns.items()):
             if not c.closed and now - c.seen > 75:
                 c.shut()
